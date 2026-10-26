@@ -1962,6 +1962,52 @@ describe(`${AppDirectory.name} (directory)`, () => {
                 'app-id-with-manifest@mock-app-directory': { singleton: true },
             });
         });
+
+        it('should prefer query-parameter apps over an origin-only app on the same host', async () => {
+            const originApp = createWebAppDirectoryEntry('origin-app', 'http://mydomain', 'Origin App');
+            const queryAppOne = createWebAppDirectoryEntry('query-app-one', 'http://mydomain?fdc=app1', 'App 1');
+            const queryAppTwo = createWebAppDirectoryEntry('query-app-two', 'http://mydomain?fdc=app2', 'App 2');
+
+            mockedHelpers.setupFunction('getAppDirectoryApplications', () =>
+                Promise.resolve([originApp, queryAppOne, queryAppTwo]),
+            );
+
+            const instance = createInstance([mockedAppDirectoryUrl]);
+
+            const resolvedOne = await instance.registerNewInstance('http://mydomain?fdc=app1');
+            const resolvedTwo = await instance.registerNewInstance('http://mydomain?fdc=app2');
+            const resolvedOrigin = await instance.registerNewInstance('http://mydomain?fdc=unknown');
+
+            expect(resolvedOne.identifier.appId).toEqual('query-app-one@mock-app-directory');
+            expect(resolvedTwo.identifier.appId).toEqual('query-app-two@mock-app-directory');
+            expect(resolvedOrigin.identifier.appId).toEqual('origin-app@mock-app-directory');
+        });
+
+        it('should retain the best match when a less-specific or equal-specificity app appears later in the directory', async () => {
+            const specificFirst = createWebAppDirectoryEntry(
+                'specific-first',
+                'http://mydomain/apps?fdc=app1',
+                'Specific First',
+            );
+            const equalSecond = createWebAppDirectoryEntry(
+                'equal-second',
+                'http://mydomain/apps?theme=dark',
+                'Equal Second',
+            );
+            const broaderLast = createWebAppDirectoryEntry('broader-last', 'http://mydomain', 'Broader Last');
+
+            mockedHelpers.setupFunction('getAppDirectoryApplications', () =>
+                Promise.resolve([specificFirst, equalSecond, broaderLast]),
+            );
+
+            const instance = createInstance([mockedAppDirectoryUrl]);
+
+            const resolvedVsBroader = await instance.registerNewInstance('http://mydomain/apps?fdc=app1');
+            const resolvedTie = await instance.registerNewInstance('http://mydomain/apps?fdc=app1&theme=dark');
+
+            expect(resolvedVsBroader.identifier.appId).toEqual('specific-first@mock-app-directory');
+            expect(resolvedTie.identifier.appId).toEqual('specific-first@mock-app-directory');
+        });
     });
 
     async function registerApp(
