@@ -65,7 +65,7 @@
         "jsdom": "~26.1.0",
         "lit-html": "^3.3.3",
         "nx": "21.6.11",
-        "prettier": "^3.9.10",
+        "prettier": "^3.10.1",
         "rimraf": "^6.1.4",
         "sass-embedded": "^1.108.2",
         "swc-loader": "0.2.7",
