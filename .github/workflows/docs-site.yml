@@ -43,9 +43,9 @@ jobs:
                   npm run docs:check
                   npm run docs:build
             - name: Configure GitHub Pages
-              uses: actions/configure-pages@b37a0207cd3856d15c17aab233a6517f68f57f4c # v5.0.0
+              uses: actions/configure-pages@v6
             - name: Upload the site
-              uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f3d02f9b0 # v3.0.1
+              uses: actions/upload-pages-artifact@v5
               with:
                   path: site/dist
 
