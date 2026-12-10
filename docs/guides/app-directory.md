@@ -72,4 +72,4 @@ These are the exact retry values in the harness's root app. The public AppDirect
 
 hostManifests passes host-specific instructions to application strategies. Set MorganStanley.fdc3-web.singleton to true to indicate an app that shouldn't have duplicate instances offered in the resolver. A strategy can also read its own manifestKey to find custom settings.
 
-Continue to [opening apps with strategies](../examples/applications.md) or browse [App Directory contracts](../api/interfaces/AppDirectoryApplication.md) in the API reference.
+Continue to [opening apps with strategies](../examples/applications.md) or browse [App Directory contracts](../api/type-aliases/AppDirectoryApplication.md) in the API reference.
