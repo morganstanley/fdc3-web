@@ -153,7 +153,9 @@ const marked = new Marked({
                     const match = /^(.*?)(?:#(.*))?$/.exec(href)!;
                     const rawPath = match[1].replace(/\.md$/, '');
                     const sourceCode = /^(.*?\.ts):?(\d+)?$/.exec(rawPath);
-                    if (currentDocument && apiDocuments.has(currentDocument.path.replace(/\.md$/, '')) && sourceCode) {
+                    const inApiDocument =
+                        !!currentDocument && apiDocuments.has(currentDocument.path.replace(/\.md$/, ''));
+                    if (inApiDocument && sourceCode) {
                         target = `${REPOSITORY}/blob/main/projects/fdc3-web/src/${sourceCode[1]}${sourceCode[2] ? `#L${sourceCode[2]}` : ''}`;
                     } else if (rawPath.startsWith('http')) {
                         target = `${href}`;
@@ -165,7 +167,10 @@ const marked = new Marked({
                             if (segment === '..') resolved.pop();
                             else if (segment && segment !== '.') resolved.push(segment);
                         }
-                        const route = resolved.join('/');
+                        let route = resolved.join('/');
+                        // Generated API pages live under site/src/api and are served at #/api/<page>.
+                        // Their relative links are written from the api folder, so add the prefix back.
+                        if (inApiDocument && apiDocuments.has(route)) route = `api/${route}`;
                         target = `#/${route}${match[2] ? `#${match[2]}` : ''}`;
                     }
                 }
