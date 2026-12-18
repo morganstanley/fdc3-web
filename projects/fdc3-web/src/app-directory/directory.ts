@@ -376,12 +376,25 @@ export class AppDirectory {
          */
         const matchingApp = Object.values(this.directory)
             .map(record => record?.application)
-            .filter(
-                (application): application is AppDirectoryApplication & { details: WebAppDetails } =>
-                    application != null &&
-                    isWebAppDetails(application.details) &&
-                    urlContainsAllElements(application.details.url, identityUrl),
-            )
+            .filter((application): application is AppDirectoryApplication & { details: WebAppDetails } => {
+                if (application == null || !isWebAppDetails(application.details)) {
+                    return false;
+                }
+
+                try {
+                    new URL(application.details.url);
+                } catch (err) {
+                    this.log(
+                        `Skipping app directory entry with invalid URL (${application.appId})`,
+                        LogLevel.WARN,
+                        application.details.url,
+                        err,
+                    );
+                    return false;
+                }
+
+                return urlContainsAllElements(application.details.url, identityUrl);
+            })
             .reduce<(AppDirectoryApplication & { details: WebAppDetails }) | undefined>((bestMatch, candidate) => {
                 if (bestMatch == null) {
                     return candidate;

@@ -2008,6 +2008,24 @@ describe(`${AppDirectory.name} (directory)`, () => {
             expect(resolvedVsBroader.identifier.appId).toEqual('specific-first@mock-app-directory');
             expect(resolvedTie.identifier.appId).toEqual('specific-first@mock-app-directory');
         });
+
+        it('should skip directory entries with unparseable URLs without breaking identity lookup', async () => {
+            const firstValid = createWebAppDirectoryEntry('first-valid', 'http://mydomain', 'First Valid');
+            const invalidEntry = createWebAppDirectoryEntry('invalid-entry', 'app.html', 'Invalid Entry');
+            const secondValid = createWebAppDirectoryEntry('second-valid', 'http://mydomain?fdc=app2', 'Second Valid');
+
+            mockedHelpers.setupFunction('getAppDirectoryApplications', () =>
+                Promise.resolve([firstValid, invalidEntry, secondValid]),
+            );
+
+            const instance = createInstance([mockedAppDirectoryUrl]);
+
+            const resolvedFirst = await instance.registerNewInstance('http://mydomain?fdc=unknown');
+            const resolvedSecond = await instance.registerNewInstance('http://mydomain?fdc=app2');
+
+            expect(resolvedFirst.identifier.appId).toEqual('first-valid@mock-app-directory');
+            expect(resolvedSecond.identifier.appId).toEqual('second-valid@mock-app-directory');
+        });
     });
 
     async function registerApp(
