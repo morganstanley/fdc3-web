@@ -28,6 +28,8 @@ export class DefaultRootMessagingProvider implements IRootMessagingProvider {
     //tracks the window each channel's app connected from, captured from the WCP1Hello handshake, so it can be
     //passed on to callbacks (and ultimately to any INewInstanceStrategy) once the app's instanceId is known
     private windowsByChannelId: Record<string, Window> = {};
+    /** Origin of the WCP1Hello message for each channel, used downstream to validate app identity. */
+    private channelOrigins: Record<string, string> = {};
 
     constructor(
         windowRef: Window,
@@ -58,6 +60,18 @@ export class DefaultRootMessagingProvider implements IRootMessagingProvider {
     }
 
     /**
+     * Closes the MessagePort for the given channel so no further messages are sent or received on it.
+     * Messages already posted on the port (e.g. a WCP5ValidateAppIdentityFailedResponse) are still delivered.
+     */
+    public closeChannel(channelId: string): void {
+        this.messageChannels[channelId]?.close();
+
+        delete this.messageChannels[channelId];
+        delete this.windowsByChannelId[channelId];
+        delete this.channelOrigins[channelId];
+    }
+
+    /**
      * responds to hello messages from proxy agents that are trying to establish communication
      * for each hello message received a new channelId is generated and a corresponding Message channel
      * one port is returned to the source app. The other is added to the lookup with the channel id as the key
@@ -70,13 +84,19 @@ export class DefaultRootMessagingProvider implements IRootMessagingProvider {
             const messageChannel =
                 this.messageChannelFactory != null ? this.messageChannelFactory() : new MessageChannel();
             this.messageChannels[channelId] = messageChannel.port1;
+            this.channelOrigins[channelId] = message.origin;
 
             messageChannel.port1.start();
 
             // listen to incoming messages on the new channel
             messageChannel.port1.addEventListener('message', message => {
                 for (const callback of this.callbacks) {
-                    callback({ payload: message.data, channelId, window: this.windowsByChannelId[channelId] });
+                    callback({
+                        payload: message.data,
+                        channelId,
+                        window: this.windowsByChannelId[channelId],
+                        origin: this.channelOrigins[channelId],
+                    });
                 }
             });
 

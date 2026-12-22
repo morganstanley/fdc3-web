@@ -38,6 +38,25 @@ describe('discoverProxyCandidates', () => {
         expect(result).toEqual([mockOpener, mockParent]);
     });
 
+    it('should not include the same candidate more than once', () => {
+        // The opener and the parent are the same window (e.g. an iframe within a popup's opener).
+        const mockShared = createMockWindow();
+        const mockWindow = createMockWindow(mockShared, mockShared);
+
+        const result = discoverProxyCandidates(mockWindow);
+        expect(result).toEqual([mockShared]);
+    });
+
+    it('should not include the starting window or loop on opener cycles', () => {
+        const mockOpener = createMockWindow();
+        const mockWindow = createMockWindow(undefined, mockOpener);
+        // the opener's opener points back at the starting window
+        (mockOpener as any).opener = mockWindow;
+
+        const result = discoverProxyCandidates(mockWindow);
+        expect(result).toEqual([mockOpener]);
+    });
+
     function createMockWindow(parent?: WindowProxy, opener?: WindowProxy): WindowProxy {
         const mockWindow = Mock.create<WindowProxy>();
 

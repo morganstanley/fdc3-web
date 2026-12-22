@@ -130,6 +130,7 @@ describe('DefaultRootMessagingProvider', () => {
             },
             channelId: mockedGeneratedUuid,
             window: mockProxyWindow.mock,
+            origin: undefined,
         };
 
         (

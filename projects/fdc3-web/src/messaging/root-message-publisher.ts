@@ -25,6 +25,7 @@ import {
     ResponseMessage,
 } from '../contracts.js';
 import {
+    appIdentityOriginsMatch,
     createLogger,
     generateUUID,
     getImplementationMetadata,
@@ -35,6 +36,12 @@ import {
 } from '../helpers/index.js';
 
 const PUBLISHER_NOT_INITIALIZED = 'RootMessagePublisher not initialized before messages received.';
+
+type IssuedInstance = {
+    identifier: FullyQualifiedAppIdentifier;
+    window: Window | undefined;
+    origin: string | undefined;
+};
 
 type RequestMessageHandler = (
     message: RequestMessage | BrowserTypes.WebConnectionProtocol6Goodbye,
@@ -48,6 +55,20 @@ type RequestMessageHandler = (
 export class RootMessagePublisher implements IRootPublisher {
     private instanceIdToChannelId: Partial<Record<string, string>> = {};
     private channelIdToAppIdentifier: Partial<Record<string, FullyQualifiedAppIdentifier>> = {};
+    /**
+     * Records every issued instanceUuid (a shared secret never exposed via the FDC3 API) together with
+     * the identity it was issued for and the window and origin the connection came from. A reconnecting
+     * app (after a navigation or refresh) is only reissued its previous instanceId if all of these match
+     * (WCP step 2.2 / Browser-Resident Desktop Agent spec "Validating instance identity"). Comparing the
+     * WindowProxy is required because SessionStorage, and so the instanceUuid, can be cloned into windows
+     * opened via window.open() or shared by same-origin iframes.
+     * Records are retained after disconnection so that instance identity can be reissued later.
+     */
+    private issuedInstances: Partial<Record<string, IssuedInstance>> = {};
+    /** Channels whose app identity was rejected. No further messages are handled from these channels. */
+    private rejectedChannels = new Set<string>();
+    /** Channels on which a WCP4ValidateAppIdentity has been received and is being (or has been) processed. */
+    private validatingChannels = new Set<string>();
     private log = createLogger(RootMessagePublisher, 'connection');
 
     /**
@@ -185,8 +206,20 @@ export class RootMessagePublisher implements IRootPublisher {
             | BrowserTypes.WebConnectionProtocol6Goodbye
         >,
     ): void {
+        if (this.rejectedChannels.has(message.channelId)) {
+            // WCP step 2.1: after rejecting an app's identity the Desktop Agent stops handling messages on that port
+            this.log('Ignoring message on channel with rejected app identity', LogLevel.DEBUG, message);
+            return;
+        }
+
         if (isWCPValidateAppIdentity(message.payload)) {
-            this.registerNewInstance(message.payload, message.channelId, message.window);
+            if (this.validatingChannels.has(message.channelId)) {
+                // identity is only established once per connection; the app must reconnect via the WCP to change it
+                this.log('Ignoring repeated WCP4ValidateAppIdentity on channel', LogLevel.WARN, message.channelId);
+                return;
+            }
+            this.validatingChannels.add(message.channelId);
+            this.registerNewInstance(message.payload, message.channelId, message.window, message.origin);
             return;
         }
 
@@ -196,6 +229,12 @@ export class RootMessagePublisher implements IRootPublisher {
             if (source != null) {
                 this.log(`Goodbye message received from ${source.appId} (${source.instanceId})`, LogLevel.INFO);
             }
+            // Forward the goodbye so the agent can clean up, then forget the channel mappings.
+            if (source != null) {
+                this.handleRequestMessage(message.payload, source);
+                this.forgetInstance(source, message.channelId);
+            }
+            return;
         }
 
         if (source == null) {
@@ -228,25 +267,66 @@ export class RootMessagePublisher implements IRootPublisher {
     }
 
     /**
-     * generates a new instance id and new app identifier for a new proxy agent that is performing a handshake
+     * Validates the identity of a proxy agent performing a handshake (WCP step 2) and, on success,
+     * issues (or reissues, for a reconnecting app) an instanceId and instanceUuid. On failure a
+     * WCP5ValidateAppIdentityFailedResponse is returned and no instance is registered.
      */
     private async registerNewInstance(
         validateMessage: BrowserTypes.WebConnectionProtocol4ValidateAppIdentity,
         channelId: string,
         window: Window | undefined,
+        origin?: string,
     ): Promise<FullyQualifiedAppIdentifier | undefined> {
-        this.log('Registering new instance', LogLevel.DEBUG, { validateMessage, channelId });
+        this.log('Registering new instance', LogLevel.DEBUG, { validateMessage, channelId, origin });
+
+        const { identityUrl, actualUrl } = validateMessage.payload;
+
+        // WCP step 2.1: the identityUrl, actualUrl and the WCP1Hello message origin MUST share an origin.
+        if (origin == null) {
+            this.log(
+                'App identity rejected: the messaging provider did not supply the origin of the connection, which is required to validate app identity',
+                LogLevel.ERROR,
+                { identityUrl, actualUrl, channelId },
+            );
+        }
+        if (!appIdentityOriginsMatch(identityUrl, actualUrl, origin)) {
+            this.log('App identity rejected: origin mismatch', LogLevel.WARN, { identityUrl, actualUrl, origin });
+            this.publishFailedResponse(
+                validateMessage,
+                channelId,
+                'Origin of identityUrl, actualUrl and connection did not match',
+            );
+            return undefined;
+        }
+
+        // WCP step 2.1: match the identityUrl to a known AppD record to determine the appId.
+        const appId = await this.directory.resolveAppId(identityUrl).catch(() => undefined);
+
+        if (appId == null) {
+            this.log('App identity rejected: unknown identityUrl', LogLevel.WARN, identityUrl);
+            this.publishFailedResponse(validateMessage, channelId, 'App identity could not be determined');
+            return undefined;
+        }
+
+        // WCP step 2.2: reissue the previous instanceId only if the instanceUuid, appId, instanceId, WindowProxy
+        // and origin all match what is on record. Otherwise new instanceId and instanceUuid values are assigned.
+        const { instanceId: priorInstanceId, instanceUuid: priorInstanceUuid } = validateMessage.payload;
+        const reconnecting = this.isReconnection(appId, priorInstanceId, priorInstanceUuid, window, origin);
 
         const { identifier, application } = await this.directory.registerNewInstance(
-            validateMessage.payload.identityUrl,
+            identityUrl,
+            reconnecting ? priorInstanceId : undefined,
         );
 
-        if (identifier == null) {
-            return undefined;
+        const instanceUuid = reconnecting && priorInstanceUuid != null ? priorInstanceUuid : generateUUID();
+
+        if (reconnecting) {
+            this.releasePreviousChannel(identifier, channelId);
         }
 
         this.channelIdToAppIdentifier[channelId] = identifier;
         this.instanceIdToChannelId[identifier.instanceId] = channelId;
+        this.issuedInstances[instanceUuid] = { identifier, window, origin };
 
         this.newInstanceHandler?.({ window, fullyQualifiedAppIdentifier: identifier });
 
@@ -258,7 +338,7 @@ export class RootMessagePublisher implements IRootPublisher {
             },
             payload: {
                 ...identifier,
-                instanceUuid: generateUUID(),
+                instanceUuid,
                 implementationMetadata: await getImplementationMetadata(identifier, application),
             },
         };
@@ -268,6 +348,100 @@ export class RootMessagePublisher implements IRootPublisher {
         this.rootMessagingProvider.publish({ payload: response, channelIds: [channelId] });
 
         return identifier;
+    }
+
+    /**
+     * Publishes a WCP5ValidateAppIdentityFailedResponse to the connecting app, causing its getAgent()
+     * call to reject with AgentError.AccessDenied.
+     */
+    private publishFailedResponse(
+        validateMessage: BrowserTypes.WebConnectionProtocol4ValidateAppIdentity,
+        channelId: string,
+        message: string,
+    ): void {
+        const response: BrowserTypes.WebConnectionProtocol5ValidateAppIdentityFailedResponse = {
+            type: 'WCP5ValidateAppIdentityFailedResponse',
+            meta: {
+                connectionAttemptUuid: validateMessage.meta.connectionAttemptUuid,
+                timestamp: getTimestamp(),
+            },
+            payload: { message },
+        };
+
+        this.rootMessagingProvider.publish({ payload: response, channelIds: [channelId] });
+
+        // WCP step 2.1: stop handling further messages on the port and close the MessageChannel
+        this.rejectedChannels.add(channelId);
+        this.rootMessagingProvider.closeChannel?.(channelId);
+    }
+
+    /**
+     * Returns true if a connection presenting the given instance details represents a previously connected
+     * app instance reconnecting from the same window (e.g. after a navigation or refresh event).
+     */
+    private isReconnection(
+        appId: string,
+        priorInstanceId: string | undefined,
+        priorInstanceUuid: string | undefined,
+        window: Window | undefined,
+        origin: string | undefined,
+    ): boolean {
+        if (priorInstanceId == null || priorInstanceUuid == null) {
+            return false;
+        }
+
+        const record = this.issuedInstances[priorInstanceUuid];
+
+        if (record == null) {
+            return false;
+        }
+
+        const matches =
+            record.identifier.appId === appId &&
+            record.identifier.instanceId === priorInstanceId &&
+            window != null &&
+            record.window === window &&
+            origin != null &&
+            record.origin === origin;
+
+        if (!matches) {
+            this.log(
+                'Instance identity not reissued: instanceUuid is known but appId, instanceId, window or origin differ',
+                LogLevel.INFO,
+                { appId, priorInstanceId },
+            );
+        }
+
+        return matches;
+    }
+
+    /**
+     * When a window reconnects with its previous identity, any channel created for its earlier connection is
+     * superseded and can be cleaned up (Browser-Resident Desktop Agent spec "Validating instance identity").
+     */
+    private releasePreviousChannel(identifier: FullyQualifiedAppIdentifier, newChannelId: string): void {
+        const previousChannelId = this.instanceIdToChannelId[identifier.instanceId];
+
+        if (previousChannelId == null || previousChannelId === newChannelId) {
+            return;
+        }
+
+        delete this.channelIdToAppIdentifier[previousChannelId];
+        this.validatingChannels.delete(previousChannelId);
+        this.rootMessagingProvider.closeChannel?.(previousChannelId);
+    }
+
+    /**
+     * Removes channel and identity mappings for a disconnected instance (e.g. after a WCP6Goodbye).
+     * The issued instance record is retained so the app can reconnect and reclaim its instanceId.
+     */
+    private forgetInstance(source: FullyQualifiedAppIdentifier, channelId: string): void {
+        delete this.channelIdToAppIdentifier[channelId];
+        this.validatingChannels.delete(channelId);
+
+        if (this.instanceIdToChannelId[source.instanceId] === channelId) {
+            delete this.instanceIdToChannelId[source.instanceId];
+        }
     }
 
     private connectionAttemptUuidCallbacks: Partial<Record<string, (identity: FullyQualifiedAppIdentifier) => void>> =

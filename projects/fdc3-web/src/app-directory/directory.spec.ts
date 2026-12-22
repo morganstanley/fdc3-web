@@ -8,7 +8,15 @@
  * or implied. See the License for the specific language governing permissions
  * and limitations under the License. */
 
-import { type AppIdentifier, type AppIntent, type Contact, type Context, type Intent, ResolveError } from '@finos/fdc3';
+import {
+    type AppIdentifier,
+    type AppIntent,
+    type Contact,
+    type Context,
+    type Intent,
+    OpenError,
+    ResolveError,
+} from '@finos/fdc3';
 import { IMocked, Mock, proxyModule, registerMock, setupFunction } from '@morgan-stanley/ts-mocking-bird';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -1650,6 +1658,52 @@ describe(`${AppDirectory.name} (directory)`, () => {
             const contexts = await instance.getContextForAppIntent(identifier, 'SomeIntent');
 
             expect(contexts).toBeUndefined();
+        });
+
+        it('should reject with AppNotFound when the identity url does not resolve to a known app', async () => {
+            const instance = createInstance([mockedAppDirectoryUrl]);
+
+            await expect(instance.registerNewInstance('https://completely-unknown-url')).rejects.toBe(
+                OpenError.AppNotFound,
+            );
+        });
+
+        it('should reuse the requested instanceId instead of generating a new one when reconnecting', async () => {
+            const instance = createInstance([mockedAppDirectoryUrl]);
+
+            const { identifier } = await instance.registerNewInstance('https://mock-url-one', 'reissued-instance-id');
+
+            expect(identifier.instanceId).toBe('reissued-instance-id');
+        });
+
+        it('should not register the same reissued instanceId twice', async () => {
+            const instance = createInstance([mockedAppDirectoryUrl]);
+
+            await instance.registerNewInstance('https://mock-url-one', 'reissued-instance-id');
+            await instance.registerNewInstance('https://mock-url-one', 'reissued-instance-id');
+
+            const appInstances = await instance.getAppInstances(mockedAppIdOne);
+            expect(appInstances?.map(({ appId, instanceId }) => ({ appId, instanceId }))).toEqual([
+                { appId: mockedAppIdOne, instanceId: 'reissued-instance-id' },
+            ]);
+        });
+    });
+
+    describe('resolveAppId', () => {
+        it('should resolve the fully qualified appId for a known identity url', async () => {
+            const instance = createInstance([mockedAppDirectoryUrl]);
+
+            const appId = await instance.resolveAppId('https://mock-url-one');
+
+            expect(appId).toBe(mockedAppIdOne);
+        });
+
+        it('should return undefined for an identity url that is not known to the directory', async () => {
+            const instance = createInstance([mockedAppDirectoryUrl]);
+
+            const appId = await instance.resolveAppId('https://completely-unknown-url');
+
+            expect(appId).toBeUndefined();
         });
     });
 

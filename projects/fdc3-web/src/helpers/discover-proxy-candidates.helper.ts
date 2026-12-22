@@ -8,28 +8,39 @@
  * or implied. See the License for the specific language governing permissions
  * and limitations under the License. */
 
+/**
+ * Recursively locates all candidate 'parent' windows/frames that may host a Desktop Agent or Desktop
+ * Agent Proxy (WCP step 1.2): `window.opener`, `window.parent`, and their openers/parents in turn.
+ * Following the reference algorithm in the Web Connection Protocol specification, the starting
+ * window is excluded and each candidate is only included (and traversed) once.
+ */
 export function discoverProxyCandidates(windowRef?: Window): Window[] {
+    const startWindow = windowRef ?? window;
     const candidates: Window[] = [];
 
-    addCandidates(windowRef ?? window, candidates);
+    addCandidates(startWindow, startWindow, candidates);
 
     return candidates;
 }
 
-function addCandidates(window: Window, candidates: Window[]): Window[] {
-    if (window == null) {
-        return candidates;
+function addCandidates(startWindow: Window, current: Window | null | undefined, candidates: Window[]): void {
+    if (current == null) {
+        return;
     }
 
-    if (window.opener != null) {
-        candidates.push(window.opener);
-        addCandidates(window.opener, candidates);
+    if (current !== startWindow) {
+        if (candidates.includes(current)) {
+            // already visited - stop to avoid duplicates and opener/parent cycles
+            return;
+        }
+        candidates.push(current);
     }
 
-    if (window.parent != null && window.parent !== window) {
-        candidates.push(window.parent);
-        addCandidates(window.parent, candidates);
+    if (current.opener != null) {
+        addCandidates(startWindow, current.opener, candidates);
     }
 
-    return candidates;
+    if (current.parent != null && current.parent !== current) {
+        addCandidates(startWindow, current.parent, candidates);
+    }
 }

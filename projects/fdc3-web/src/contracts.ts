@@ -106,9 +106,11 @@ export type EventMessage =
 
 export type HandshakeMessage =
     | BrowserTypes.WebConnectionProtocol1Hello
+    | BrowserTypes.WebConnectionProtocol2LoadURL
     | BrowserTypes.WebConnectionProtocol3Handshake
     | BrowserTypes.WebConnectionProtocol4ValidateAppIdentity
-    | BrowserTypes.WebConnectionProtocol5ValidateAppIdentitySuccessResponse;
+    | BrowserTypes.WebConnectionProtocol5ValidateAppIdentitySuccessResponse
+    | BrowserTypes.WebConnectionProtocol5ValidateAppIdentityFailedResponse;
 
 export type UIProviderFactory = (agent: Promise<FinosDesktopAgent>) => Promise<IUIProvider>;
 export type AppResolverFactory = (agent: Promise<FinosDesktopAgent>) => Promise<IAppResolver>;
@@ -121,7 +123,11 @@ export type Message = RequestMessage | ResponseMessage | EventMessage | Handshak
  */
 export type IRootOutgoingMessageEnvelope = {
     channelIds: [string, ...string[]];
-    payload: ResponseMessage | EventMessage | BrowserTypes.WebConnectionProtocol5ValidateAppIdentitySuccessResponse;
+    payload:
+        | ResponseMessage
+        | EventMessage
+        | BrowserTypes.WebConnectionProtocol5ValidateAppIdentitySuccessResponse
+        | BrowserTypes.WebConnectionProtocol5ValidateAppIdentityFailedResponse;
 };
 
 /**
@@ -143,6 +149,12 @@ export interface IRootIncomingMessageEnvelope<
      * WCP1Hello handshake). Used to notify INewInstanceStrategy once an instanceId has been assigned.
      */
     window?: Window;
+    /**
+     * The origin of the window/frame that initiated this connection (captured from the WCP1Hello
+     * MessageEvent). Used to validate app identity. May be undefined for messaging providers that
+     * cannot determine the origin (e.g. loopback from the root agent itself).
+     */
+    origin?: string;
 }
 
 /**
@@ -159,7 +171,11 @@ export type IProxyOutgoingMessageEnvelope = {
  * A response, event or identity validation response received by a proxy agent from the root
  */
 export type IProxyIncomingMessageEnvelope = {
-    payload: ResponseMessage | EventMessage | BrowserTypes.WebConnectionProtocol5ValidateAppIdentitySuccessResponse;
+    payload:
+        | ResponseMessage
+        | EventMessage
+        | BrowserTypes.WebConnectionProtocol5ValidateAppIdentitySuccessResponse
+        | BrowserTypes.WebConnectionProtocol5ValidateAppIdentityFailedResponse;
 };
 
 /**
@@ -184,6 +200,13 @@ export interface IRootMessagingProvider<
      */
     publish(message: IRootOutgoingMessageEnvelope): void;
     subscribe(callback: IncomingMessageCallback<IRootIncomingMessageEnvelope<T>>): void;
+    /**
+     * Closes the channel (MessageChannel) to a proxy agent and stops delivering its messages.
+     * Called after an app's identity is rejected (the Browser-Resident Desktop Agent spec requires the
+     * MessageChannel to be closed) and when a reconnecting window's previous channel is superseded.
+     * Optional so that existing custom messaging providers continue to work.
+     */
+    closeChannel?(channelId: string): void;
 }
 
 /**

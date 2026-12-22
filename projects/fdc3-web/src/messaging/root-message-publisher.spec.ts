@@ -68,7 +68,7 @@ describe('RootMessagePublisher', () => {
                 | BrowserTypes.WebConnectionProtocol4ValidateAppIdentity
                 | BrowserTypes.WebConnectionProtocol6Goodbye
             >
-        >().setup(setupFunction('subscribe'), setupFunction('publish'));
+        >().setup(setupFunction('subscribe'), setupFunction('publish'), setupFunction('closeChannel'));
         mockRequestHandler = Mock.create();
         mockRequestHandler.setupFunction('handler');
 
@@ -261,6 +261,197 @@ describe('RootMessagePublisher', () => {
                 mockRequestHandler.withFunction('handler').withParametersEqualTo(requestMessage, sourceApp),
             ).wasCalledOnce();
         });
+
+        it('should respond with a failed response when the identityUrl and actualUrl origins do not match', async () => {
+            createInstance();
+            mockDirectory.setupFunction('resolveAppId', () => Promise.resolve(sourceAppId));
+            mockDirectory.setupFunction('registerNewInstance', () =>
+                Promise.reject('registerNewInstance should not be called'),
+            );
+
+            const validationMessage: BrowserTypes.WebConnectionProtocol4ValidateAppIdentity = {
+                meta: { timestamp: mockedDate, connectionAttemptUuid: 'attempt-1' },
+                payload: { identityUrl: 'https://my-app.com', actualUrl: 'https://evil.com' },
+                type: 'WCP4ValidateAppIdentity',
+            };
+
+            const published = waitForMessage(
+                message => message.payload.type === 'WCP5ValidateAppIdentityFailedResponse',
+            );
+
+            mockRootMessagingProvider.functionCallLookup.subscribe?.[0][0]({
+                payload: validationMessage,
+                channelId: 'channelOne',
+                origin: 'https://my-app.com',
+            });
+
+            await published;
+
+            // The app should never be registered when its identity is rejected.
+            expect(mockDirectory.withFunction('registerNewInstance')).wasNotCalled();
+        });
+
+        it('should respond with a failed response when the identityUrl is not known to the agent', async () => {
+            createInstance();
+            mockDirectory.setupFunction('resolveAppId', () => Promise.resolve(undefined));
+            mockDirectory.setupFunction('registerNewInstance', () =>
+                Promise.reject('registerNewInstance should not be called'),
+            );
+
+            const validationMessage: BrowserTypes.WebConnectionProtocol4ValidateAppIdentity = {
+                meta: { timestamp: mockedDate, connectionAttemptUuid: 'attempt-1' },
+                payload: { identityUrl: 'https://unknown-app.com', actualUrl: 'https://unknown-app.com' },
+                type: 'WCP4ValidateAppIdentity',
+            };
+
+            const published = waitForMessage(
+                message => message.payload.type === 'WCP5ValidateAppIdentityFailedResponse',
+            );
+
+            mockRootMessagingProvider.functionCallLookup.subscribe?.[0][0]({
+                payload: validationMessage,
+                channelId: 'channelOne',
+                origin: 'https://unknown-app.com',
+            });
+
+            await published;
+
+            expect(mockDirectory.withFunction('registerNewInstance')).wasNotCalled();
+        });
+
+        it('should reissue the same instanceId when the instanceUuid, appId, window and origin all match (reconnection)', async () => {
+            const instance = createInstance();
+            instance.requestMessageHandler = mockRequestHandler.mock.handler;
+
+            const sourceApp: FullyQualifiedAppIdentifier = { appId: sourceAppId, instanceId: 'instanceOne' };
+            const appWindow = Mock.create<Window>().mock;
+
+            // First connection issues instanceId 'instanceOne' and an instanceUuid (also 'instanceOne' here).
+            await registerNewProxy(sourceApp, 'channelOne', appWindow);
+
+            const published = waitForMessage(message => message.payload.type === 'WCP5ValidateAppIdentityResponse');
+
+            // Reconnect from the same window on a new channel, presenting the previously issued identity.
+            sendValidationMessage(createReconnectMessage(sourceApp), 'channelTwo', appWindow);
+
+            await published;
+
+            // registerNewInstance must be asked to reuse the prior instanceId for the reconnection.
+            expect(
+                mockDirectory
+                    .withFunction('registerNewInstance')
+                    .withParametersEqualTo('https://my-app.com', sourceApp.instanceId),
+            ).wasCalledOnce();
+            // the channel from the previous connection is superseded and closed
+            expect(
+                mockRootMessagingProvider.withFunction('closeChannel').withParametersEqualTo('channelOne'),
+            ).wasCalledOnce();
+        });
+
+        it('should assign a new identity when a known instanceUuid is presented from a different window', async () => {
+            createInstance();
+
+            const sourceApp: FullyQualifiedAppIdentifier = { appId: sourceAppId, instanceId: 'instanceOne' };
+
+            await registerNewProxy(sourceApp, 'channelOne', Mock.create<Window>().mock);
+
+            const published = waitForMessage(message => message.payload.type === 'WCP5ValidateAppIdentityResponse');
+
+            // e.g. a window opened via window.open() or a same-origin iframe sharing cloned SessionStorage
+            sendValidationMessage(createReconnectMessage(sourceApp), 'channelTwo', Mock.create<Window>().mock);
+
+            await published;
+
+            expect(
+                mockDirectory
+                    .withFunction('registerNewInstance')
+                    .withParametersEqualTo('https://my-app.com', undefined),
+            ).wasCalled(2);
+            expect(mockRootMessagingProvider.withFunction('closeChannel')).wasNotCalled();
+        });
+
+        it('should assign a new identity when the window of the connection is not known', async () => {
+            createInstance();
+
+            const sourceApp: FullyQualifiedAppIdentifier = { appId: sourceAppId, instanceId: 'instanceOne' };
+
+            await registerNewProxy(sourceApp, 'channelOne');
+
+            const published = waitForMessage(message => message.payload.type === 'WCP5ValidateAppIdentityResponse');
+
+            sendValidationMessage(createReconnectMessage(sourceApp), 'channelTwo');
+
+            await published;
+
+            expect(
+                mockDirectory
+                    .withFunction('registerNewInstance')
+                    .withParametersEqualTo('https://my-app.com', undefined),
+            ).wasCalled(2);
+        });
+
+        it('should respond with a failed response when the messaging provider does not supply the connection origin', async () => {
+            createInstance();
+            mockDirectory.setupFunction('resolveAppId', () => Promise.resolve(sourceAppId));
+            mockDirectory.setupFunction('registerNewInstance', () =>
+                Promise.reject('registerNewInstance should not be called'),
+            );
+            const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+            const published = waitForMessage(
+                message => message.payload.type === 'WCP5ValidateAppIdentityFailedResponse',
+            );
+
+            mockRootMessagingProvider.functionCallLookup.subscribe?.[0][0]({
+                payload: createValidationRequestMessage(),
+                channelId: 'channelOne',
+            });
+
+            await published;
+
+            expect(mockDirectory.withFunction('registerNewInstance')).wasNotCalled();
+            consoleSpy.mockRestore();
+        });
+
+        it('should close the channel and ignore further messages after rejecting an app identity', async () => {
+            const instance = createInstance();
+            instance.requestMessageHandler = mockRequestHandler.mock.handler;
+            const resolveAppId = vi.fn(() => Promise.resolve<string | undefined>(undefined));
+            mockDirectory.setupFunction('resolveAppId', resolveAppId);
+
+            const published = waitForMessage(
+                message => message.payload.type === 'WCP5ValidateAppIdentityFailedResponse',
+            );
+
+            sendValidationMessage(createValidationRequestMessage(), 'channelOne');
+
+            await published;
+
+            expect(
+                mockRootMessagingProvider.withFunction('closeChannel').withParametersEqualTo('channelOne'),
+            ).wasCalledOnce();
+
+            // a retry on the same port is not processed
+            resolveAppId.mockImplementation(() => Promise.resolve(sourceAppId));
+            sendValidationMessage(createValidationRequestMessage(), 'channelOne');
+            await new Promise(resolve => setTimeout(resolve, 10));
+
+            expect(resolveAppId).toHaveBeenCalledTimes(1);
+            expect(mockRequestHandler.withFunction('handler')).wasNotCalled();
+        });
+
+        it('should ignore a repeated WCP4ValidateAppIdentity on an already validated channel', async () => {
+            createInstance();
+
+            const sourceApp: FullyQualifiedAppIdentifier = { appId: sourceAppId, instanceId: 'instanceOne' };
+
+            await registerNewProxy(sourceApp, 'channelOne');
+
+            sendValidationMessage(createValidationRequestMessage(), 'channelOne');
+            await new Promise(resolve => setTimeout(resolve, 10));
+
+            expect(mockDirectory.withFunction('registerNewInstance')).wasCalledOnce();
+        });
     });
 
     describe('newInstanceHandler', () => {
@@ -279,6 +470,7 @@ describe('RootMessagePublisher', () => {
             };
 
             generateUuidResult = sourceApp.instanceId;
+            mockDirectory.setupFunction('resolveAppId', () => Promise.resolve(sourceApp.appId));
             mockDirectory.setupFunction('registerNewInstance', () => {
                 return Promise.resolve({
                     application: Mock.create<AppDirectoryApplication>().setup(setupProperty('appId', sourceApp.appId))
@@ -294,6 +486,7 @@ describe('RootMessagePublisher', () => {
                 payload: validationMessage,
                 channelId: 'channelOne',
                 window: mockAppWindow,
+                origin: 'https://my-app.com',
             });
 
             await waitForMessage(message => message.payload.type === 'WCP5ValidateAppIdentityResponse');
@@ -321,6 +514,7 @@ describe('RootMessagePublisher', () => {
             };
 
             generateUuidResult = sourceApp.instanceId;
+            mockDirectory.setupFunction('resolveAppId', () => Promise.resolve(sourceApp.appId));
             mockDirectory.setupFunction('registerNewInstance', () => {
                 return Promise.resolve({
                     application: Mock.create<AppDirectoryApplication>().setup(setupProperty('appId', sourceApp.appId))
@@ -334,6 +528,7 @@ describe('RootMessagePublisher', () => {
             mockRootMessagingProvider.functionCallLookup.subscribe?.[0][0]({
                 payload: validationMessage,
                 channelId: 'channelTwo',
+                origin: 'https://my-app.com',
             });
 
             await waitForMessage(message => message.payload.type === 'WCP5ValidateAppIdentityResponse');
@@ -452,8 +647,13 @@ describe('RootMessagePublisher', () => {
         });
     });
 
-    async function registerNewProxy(sourceApp: FullyQualifiedAppIdentifier, channelId: string): Promise<void> {
+    async function registerNewProxy(
+        sourceApp: FullyQualifiedAppIdentifier,
+        channelId: string,
+        window?: Window,
+    ): Promise<void> {
         generateUuidResult = sourceApp.instanceId;
+        mockDirectory.setupFunction('resolveAppId', () => Promise.resolve(sourceApp.appId));
         mockDirectory.setupFunction('registerNewInstance', () => {
             return Promise.resolve({
                 application: Mock.create<AppDirectoryApplication>().setup(setupProperty('appId', sourceApp.appId)).mock,
@@ -466,6 +666,8 @@ describe('RootMessagePublisher', () => {
         mockRootMessagingProvider.functionCallLookup.subscribe?.[0][0]({
             payload: validationMessage,
             channelId: channelId,
+            origin: 'https://my-app.com',
+            window,
         });
 
         await waitForMessage(message => message.payload.type === 'WCP5ValidateAppIdentityResponse');
@@ -519,6 +721,34 @@ describe('RootMessagePublisher', () => {
         });
     }
 
+    function sendValidationMessage(
+        payload: BrowserTypes.WebConnectionProtocol4ValidateAppIdentity,
+        channelId: string,
+        window?: Window,
+    ): void {
+        mockRootMessagingProvider.functionCallLookup.subscribe?.[0][0]({
+            payload,
+            channelId,
+            origin: 'https://my-app.com',
+            window,
+        });
+    }
+
+    function createReconnectMessage(
+        sourceApp: FullyQualifiedAppIdentifier,
+    ): BrowserTypes.WebConnectionProtocol4ValidateAppIdentity {
+        return {
+            meta: { timestamp: mockedDate, connectionAttemptUuid: 'attempt-2' },
+            payload: {
+                identityUrl: 'https://my-app.com',
+                actualUrl: 'https://my-app.com',
+                instanceId: sourceApp.instanceId,
+                instanceUuid: sourceApp.instanceId,
+            },
+            type: 'WCP4ValidateAppIdentity',
+        };
+    }
+
     function createValidationRequestMessage(): BrowserTypes.WebConnectionProtocol4ValidateAppIdentity {
         return {
             meta: {
@@ -526,8 +756,8 @@ describe('RootMessagePublisher', () => {
                 connectionAttemptUuid: 'mock-connection-attempt-uuid',
             },
             payload: {
-                actualUrl: '',
-                identityUrl: '',
+                actualUrl: 'https://my-app.com',
+                identityUrl: 'https://my-app.com',
             },
             type: 'WCP4ValidateAppIdentity',
         };

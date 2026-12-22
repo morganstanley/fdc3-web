@@ -60,6 +60,34 @@ export function decodeUUUrl<T extends Record<string, string>>(
 }
 
 /**
+ * Validates, per WCP step 2.1, that the origin (scheme, host and port) of the identityUrl, the
+ * actualUrl and the `MessageEvent.origin` of the WCP1Hello that started the connection all match.
+ * The spec requires all three to match, so the check fails if the connection origin is unknown,
+ * any URL is malformed or the origins differ.
+ * @param identityUrl the URL the app uses to assert its identity
+ * @param actualUrl the app's actual current URL
+ * @param messageOrigin the origin of the WCP1Hello MessageEvent
+ */
+export function appIdentityOriginsMatch(
+    identityUrl: string,
+    actualUrl: string,
+    messageOrigin: string | undefined,
+): boolean {
+    if (messageOrigin == null) {
+        return false;
+    }
+
+    try {
+        const identityOrigin = new URL(identityUrl).origin;
+        const actualOrigin = new URL(actualUrl).origin;
+
+        return identityOrigin === actualOrigin && messageOrigin === identityOrigin;
+    } catch {
+        return false;
+    }
+}
+
+/**
  * Compares two urls and returns true if all elements (query parameters, hash, path segments) from the source url are in the comparisonUrl
  * host, port and protocol must all match as well
  * @param _sourceUrl
